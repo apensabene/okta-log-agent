@@ -2,159 +2,215 @@
 
 **Okta Access Security Intelligence System**
 
-A read-only Okta troubleshooting assistant. Ask it a question in plain English ("why is jdoe@example.com failing to sign in today?") and it queries your Okta org through Claude tool calls, then summarizes what happened, the pattern, the likely cause and a suggested next step.
+A read-only Okta IAM troubleshooting assistant built with FastAPI/Uvicorn, Okta OIDC authentication, an Okta API Services app (`private_key_jwt`), and the Anthropic Python SDK. Ask it a question in plain English (for example, `"Check the environment for recent login activity and determine if anything is suspicious or not working correctly"`), and it queries Okta through Claude tool calls, then summarizes what happened, patterns, likely causes, and suggested next steps.
 
-It cannot change anything in Okta. It only requests read scopes and only makes GET calls.
+OASIS is designed as a read-only troubleshooting tool (`search_logs`, `get_user_status`, and optional read tools you add) using read scopes and `GET` calls to Okta.
 
-## What it can look up
+## Architecture
 
-| Tool | What it does |
-| --- | --- |
-| `search_logs` | Searches the System Log (up to 7 days back), auto-paginates, and returns totals and breakdowns by event, result, reason, user, IP, country and app, plus a sample of recent events |
-| `get_user_status` | Account state (ACTIVE, LOCKED_OUT, SUSPENDED, ...) and key timestamps |
-| `get_user_authenticators` | Enrolled factors and their status (types only, no phone numbers or emails) |
-| `find_apps` | Finds app integrations by label |
-| `get_user_apps` | Apps assigned to a user, and whether each is direct or via a group |
-| `get_app_assignments` | Users and groups assigned to an app |
+- **Web & OIDC Auth Layer (`app.py` via Uvicorn/Gunicorn)**: Serves the web UI and `/auth/login`, `/auth/callback`, and `/api/chat` over FastAPI, validating signed-in Okta users and checking `_still_authorized()` before granting access.
+- **Okta API Services Client (`oasis.py`)**: Authenticates via OAuth 2.0 `client_credentials` using an `RS256` `private_key_jwt` assertion signed with `OKTA_PRIVATE_KEY_FILE` (PEM or JWK) against `${OKTA_ORG_URL}/oauth2/v1/token`, and exports `SYSTEM`, `TOOLS`, and `TOOL_FUNCS` for `app.py`.
+- **LLM Tool Loop (`anthropic`)**: Uses the Anthropic SDK to reason over tool outputs (`search_logs`, `get_user_status`) and return troubleshooting summaries.
 
-## Architecture & Trust Boundary
+## Prerequisites
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Analyst as IAM / SOC Analyst
-    participant Web as Chainlit Web UI (app.py)
-    participant Agent as OASIS Agent (oasis.py)
-    participant LLM as Anthropic Claude (Tool-Use)
-    participant Okta as Okta Identity Engine (Org Auth Server & API)
-    participant Audit as Audit Log (agent_audit.log / stderr)
+- Python 3.11+ (with `.venv-1` or another virtual environment)
+- An Okta org (use a test/lab tenant first) with:
+  1. **OIDC Web Application** (`OASIS`): Authorization Code grant with redirect URI `http://127.0.0.1:8000/auth/callback` (for local development) and assigned users/groups.
+  2. **API Services Application** (`My API Services App`): **Public key / Private key** (`private_key_jwt`) client authentication, **DPoP disabled** under **General > General Settings** unless you explicitly send `DPoP` proof headers, `okta.logs.read` / `okta.users.read` / `okta.apps.read` scopes granted, and an appropriate read-only admin role (such as **Read-Only Administrator**) assigned so user and app-assignment lookups succeed.
+- An active `ANTHROPIC_API_KEY`
 
-    Analyst->>Web: Signs In via Okta OIDC (Web App)
-    Web-->>Analyst: Session Established (Restricted by Okta App Assignment)
-    Analyst->>Web: Submits Troubleshooting Query
-    Web->>Agent: Invokes Read-Only Tool via oasis.py
-    Agent->>Okta: POST /oauth2/v1/token (client_credentials + RS256 private_key_jwt)
-    Okta-->>Agent: Read-Only Access Token (okta.logs.read, okta.users.read, okta.apps.read)
-    Agent->>Okta: GET /api/v1/... (Paginated Read-Only Query)
-    Okta-->>Agent: Telemetry / User / App Data
-    Agent->>Audit: Record Tool Call & Signed-In User
-    Agent->>LLM: Returns Slimmed Telemetry Context
-    LLM-->>Web: Root-Cause Summary & Suggested Next Step
-```
+## Local Setup & Running (Windows PowerShell)
 
-## Requirements
+1. **Create/activate your virtual environment and install dependencies**:
+   ```powershell
+   cd C:\Projects\okta-log-agent
+   .\.venv-1\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
 
-- Python 3.10+
-- An Okta org (use a test tenant / lab data until approved for your environment)
-- An [Anthropic API key](https://console.anthropic.com/)
+2. **Set environment variables in the active PowerShell session**:
+   ```powershell
+   # Okta API Services app (private_key_jwt)
+   $env:OKTA_ORG_URL = "[https://your-org.okta.com](https://your-org.okta.com)"
+   $env:OKTA_CLIENT_ID = "0oa_api_services_client_id"
+   $env:OKTA_PRIVATE_KEY_FILE = "C:\path\to\outside-repo\private_key.pem"
+   # Optional:
+   # $env:OKTA_KEY_ID = "your_key_id"
+   # $env:OKTA_SCOPES = "okta.logs.read okta.users.read okta.apps.read"
 
-## Okta setup (Testing / Lab Mode)
+   # Okta OIDC Web app (user login)
+   $env:OAUTH_OKTA_DOMAIN = "your-org.okta.com"
+   $env:OAUTH_OKTA_CLIENT_ID = "0oa_web_app_client_id"
+   $env:OAUTH_OKTA_CLIENT_SECRET = "your_web_app_client_secret"
+   $env:OAUTH_OKTA_AUTHORIZATION_SERVER_ID = "false"
 
-> **Testing / Lab Scope:** Currently, OASIS queries Okta via an **API Services** app using OAuth 2.0 `client_credentials` and `private_key_jwt` (`RS256`) authentication. Treat this API Services configuration as **for testing and lab environments**—it authenticates as a single non-human client rather than enforcing per-analyst Okta admin RBAC on API calls. When hosting the web UI (`app.py`), pair it with an **OIDC Web Application** restricted only to authorized testers/analysts via Okta app assignments.
+   # FastAPI session, base URL, and Anthropic
+   $env:APP_SESSION_SECRET = "replace-with-a-strong-random-secret"
+   $env:APP_BASE_URL = "[http://127.0.0.1:8000](http://127.0.0.1:8000)"
+   $env:ANTHROPIC_API_KEY = "sk-ant-..."
+   # Optional model override:
+   # $env:ANTHROPIC_MODEL = "claude-sonnet-5-5"
+   ```
 
-1. In the Okta Admin Console, create an app integration of type **API Services**.
-2. Set client authentication to **Public key / Private key**, generate a key pair, and save the private key (PEM or JWK) outside this repository.
-3. Under **Okta API Scopes**, grant `okta.logs.read`, `okta.users.read`, and `okta.apps.read` (requires a Super Admin to grant API scopes).
-4. Assign the app a read-only admin role (such as Read-Only Administrator) in your test org.
+3. **Verify `oasis.py` exports**:
+   Ensure `SYSTEM`, `TOOLS`, and `TOOL_FUNCS` are defined in `oasis.py` **below** `search_logs` and `get_user_status` so `app.py` can import them without `AttributeError` or `NameError`.
 
-## Install
+4. **Start Uvicorn**:
+   ```powershell
+   python -m uvicorn app:app --host 127.0.0.1 --port 8000
+   ```
+   Open `http://127.0.0.1:8000/auth/login` and sign in with an assigned Okta user.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-```
+## Production Implementation Options
 
-## Configure
+Before deploying OASIS to production, apply these baseline controls across every deployment model:
 
-### CLI (`oasis.py`)
+- **Dedicated Production Okta Apps**: Create separate production OIDC Web and API Services apps with exact `https://<prod-host>/auth/callback` redirect URIs, MFA sign-on policies, least-privilege scopes (`okta.logs.read`, `okta.users.read`, `okta.apps.read`), and read-only admin privileges.
+- **Process Supervision**: Run FastAPI behind **Gunicorn with `uvicorn_worker.UvicornWorker`** (or a container orchestrator running one Uvicorn worker per container) rather than a standalone development Uvicorn command.
+- **TLS & Proxy Headers**: Terminate HTTPS at a reverse proxy, load balancer, or ingress controller, pass `X-Forwarded-For` and `X-Forwarded-Proto`, and configure `--forwarded-allow-ips` / `TrustedHostMiddleware` so FastAPI recognizes HTTPS origins and `Secure` cookies.
+- **Secrets & Governance**: Inject `OKTA_PRIVATE_KEY_FILE`, `OAUTH_OKTA_CLIENT_SECRET`, `APP_SESSION_SECRET`, and `ANTHROPIC_API_KEY` from a secrets manager or restricted read-only file mount—never from Git—and confirm organizational approval for sending Okta telemetry to Anthropic.
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `OKTA_ORG_URL` | yes | For example `https://your-org.okta.com` |
-| `OKTA_CLIENT_ID` | yes | Client ID of the API Services app |
-| `OKTA_PRIVATE_KEY_FILE` | yes | Path to the private key (PEM or JWK) outside the repo |
-| `OKTA_KEY_ID` | no | Key ID (`kid`); needed if the app has more than one key |
-| `OKTA_SCOPES` | no | Space-separated scopes. Defaults to `okta.logs.read okta.users.read okta.apps.read` |
-| `ANTHROPIC_API_KEY` | yes | Your Anthropic API key |
+### Option 1: Linux VM (`systemd` + Gunicorn + Nginx)
 
-### Additional Variables for Web UI (`app.py`)
+Best for single-server enterprise VMs where you want OS-level control without container orchestration overhead.
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `OAUTH_OKTA_DOMAIN` | yes | `your-org.okta.com` (no `https://`) |
-| `OAUTH_OKTA_CLIENT_ID` | yes | Client ID of the Okta OIDC Web Application |
-| `OAUTH_OKTA_CLIENT_SECRET` | yes | Client secret of the Okta OIDC Web Application |
-| `OAUTH_OKTA_AUTHORIZATION_SERVER_ID` | no | Set to `false` for the org authorization server; omit to use `"default"` |
-| `CHAINLIT_AUTH_SECRET` | yes (hosted) | Session secret (generate with `chainlit create-secret`) |
-| `CHAINLIT_URL` | yes (hosted) | Public app URL (set automatically on Render when `RENDER_EXTERNAL_URL` is present) |
+1. **Install runtime dependencies in a dedicated service account (`/opt/oasis`)**:
+   ```bash
+   sudo useradd --system --create-home --home-dir /opt/oasis --shell /usr/sbin/nologin oasis
+   sudo -u oasis python3 -m venv /opt/oasis/.venv
+   sudo -u oasis /opt/oasis/.venv/bin/pip install -r /opt/oasis/requirements.txt gunicorn uvicorn-worker
+   ```
+2. **Store secrets and the private key outside the repo** (`/etc/oasis/oasis.env` and `/etc/oasis/okta_private_key.pem`, owned by `root:oasis` with `0640` permissions).
+3. **Create `/etc/systemd/system/oasis.service`**:
+   ```ini
+   [Unit]
+   Description=OASIS FastAPI Application
+   After=network.target
 
-## Run
+   [Service]
+   User=oasis
+   Group=oasis
+   WorkingDirectory=/opt/oasis
+   EnvironmentFile=/etc/oasis/oasis.env
+   ExecStart=/opt/oasis/.venv/bin/gunicorn app:app \
+     --worker-class uvicorn_worker.UvicornWorker \
+     --workers 4 \
+     --bind 127.0.0.1:8000 \
+     --forwarded-allow-ips="127.0.0.1" \
+     --access-logfile - \
+     --error-logfile -
+   Restart=always
+   RestartSec=5
 
-Interactive, with follow-up questions sharing context:
+   [Install]
+   WantedBy=multi-user.target
+   ```
+4. **Enable the service and terminate TLS with Nginx**:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now oasis.service
+   ```
+   Configure Nginx to listen on `443 ssl`, enforce HSTS, and `proxy_pass http://127.0.0.1:8000;` with `X-Forwarded-Proto $scheme` and `X-Forwarded-For $proxy_add_x_forwarded_for`.
 
-```bash
-python oasis.py
-```
+### Option 2: Docker / Docker Compose (Containerized Host)
 
-Type `new` to start a fresh conversation and `exit` to quit.
+Best for portable deployments across internal Docker hosts, ECS, or CI/CD pipelines.
 
-One question, then exit:
+1. **Create a non-root `Dockerfile`**:
+   ```dockerfile
+   FROM python:3.12-slim
 
-```bash
-python oasis.py "why is jdoe@example.com failing to sign in today?"
-```
+   WORKDIR /app
+   RUN useradd --create-home --shell /usr/sbin/nologin appuser
 
-## Host it for testers (web UI)
+   COPY requirements.txt .
+   RUN pip install --no-cache-dir -r requirements.txt gunicorn uvicorn-worker
 
-`app.py` is a web chat front end for the same agent, built on [Chainlit](https://docs.chainlit.io/). Testers sign in with Okta OIDC and need nothing installed. Each chat keeps its own conversation, and every lookup is audited with the signed-in user.
+   COPY app.py oasis.py ./
+   RUN chown -R appuser:appuser /app
+   USER appuser
 
-Because the backend API client uses the shared API Services (`private_key_jwt`) credentials while OIDC controls who can sign into the web UI, point it at a test tenant, restrict OIDC app assignment to a group containing only your testers, and set a spend limit on your Anthropic key.
+   EXPOSE 8000
+   CMD ["gunicorn", "app:app", "-k", "uvicorn_worker.UvicornWorker", "-w", "2", "-b", "0.0.0.0:8000", "--access-logfile", "-", "--error-logfile", "-"]
+   ```
+2. **Mount secrets at runtime** (for example, Docker secrets or a read-only host path `/run/secrets/okta_private_key.pem`) and place a TLS-terminating reverse proxy (Nginx, Traefik, or Caddy) in front of port `8000`.
 
-### 1. Create the OIDC sign-in app in Okta
+### Option 3: Kubernetes (EKS / GKE / AKS)
 
-This is a second app, separate from the API Services app above.
+Best for high-availability, multi-replica deployments with centralized secrets, RBAC, and network policies.
 
-1. Create an app integration: **OIDC - OpenID Connect**, application type **Web Application**.
-2. Grant type: **Authorization Code**. Leave the sign-in redirect URI as a placeholder for now.
-3. Under **Assignments**, limit access to a group that contains only your testers.
-4. Note the client ID and client secret.
+1. **Store sensitive config in Kubernetes Secrets** (backed by External Secrets Operator / Vault / cloud KMS) and mount `okta_private_key.pem` as a read-only volume at `/var/secrets/okta/private_key.pem` (`defaultMode: 0400`).
+2. **Run one Uvicorn worker per pod** (scaling horizontally via replicas rather than spawning many workers inside a CPU-throttled container) and define liveness/readiness probes and `terminationGracePeriodSeconds: 60`:
+   ```yaml
+   apiVersion: apps/v1
+   kind: Deployment
+   metadata:
+     name: oasis
+   spec:
+     replicas: 2
+     selector:
+       matchLabels:
+         app: oasis
+     template:
+       metadata:
+         labels:
+           app: oasis
+       spec:
+         terminationGracePeriodSeconds: 60
+         securityContext:
+           runAsNonRoot: true
+           runAsUser: 1000
+         containers:
+           - name: oasis
+             image: ghcr.io/<org>/oasis:<tag>
+             command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+             ports:
+               - containerPort: 8000
+             envFrom:
+               - configMapRef:
+                   name: oasis-config
+               - secretRef:
+                   name: oasis-secrets
+             volumeMounts:
+               - name: okta-key
+                 mountPath: /var/secrets/okta
+                 readOnly: true
+             resources:
+               requests:
+                 cpu: "250m"
+                 memory: "256Mi"
+               limits:
+                 cpu: "1000m"
+                 memory: "512Mi"
+         volumes:
+           - name: okta-key
+             secret:
+               secretName: oasis-okta-key
+               defaultMode: 0400
+   ```
+3. **Expose via an internal Ingress** with TLS termination, `APP_BASE_URL=https://oasis.example.internal`, and `NetworkPolicy` rules restricting egress to your Okta org and `api.anthropic.com`.
 
-### 2. Deploy on Render
+### Option 4: Managed PaaS (Render / Google Cloud Run / Azure App Service)
 
-1. Push this repo to GitHub.
-2. In Render, choose **New > Blueprint** and pick the repo. `render.yaml` defines the service.
-3. Fill in the values Render asks for:
+Best when you want managed TLS, zero-OS maintenance, and fast deploys from GitHub or a container registry.
 
-| Variable | Value |
-| --- | --- |
-| `OKTA_ORG_URL` | `https://your-org.okta.com` |
-| `OKTA_CLIENT_ID` | Client ID of the API Services app |
-| `ANTHROPIC_API_KEY` | Your Anthropic API key |
-| `OAUTH_OKTA_DOMAIN` | `your-org.okta.com` (no `https://`) |
-| `OAUTH_OKTA_CLIENT_ID` | Client ID of the OIDC sign-in app |
-| `OAUTH_OKTA_CLIENT_SECRET` | Client secret of the OIDC sign-in app |
-| `OAUTH_OKTA_AUTHORIZATION_SERVER_ID` | `false` (if signing in against the org authorization server) |
-| `CHAINLIT_AUTH_SECRET` | Generated Chainlit auth secret |
+1. **Build & Start Command**:
+   - **Build**: `pip install -r requirements.txt gunicorn uvicorn-worker`
+   - **Start**: `gunicorn app:app -k uvicorn_worker.UvicornWorker -w 2 -b 0.0.0.0:$PORT --forwarded-allow-ips="*"`
+2. **Environment & Secret File**:
+   - Configure `OKTA_ORG_URL`, `OKTA_CLIENT_ID`, `OAUTH_OKTA_DOMAIN`, `OAUTH_OKTA_CLIENT_ID`, `OAUTH_OKTA_CLIENT_SECRET`, `OAUTH_OKTA_AUTHORIZATION_SERVER_ID=false`, `APP_SESSION_SECRET`, `APP_BASE_URL=https://<service-domain>`, and `ANTHROPIC_API_KEY` in the platform's secret environment settings.
+   - Upload `okta_private_key.pem` as a platform secret file (for example, `/etc/secrets/okta_private_key.pem`) and point `OKTA_PRIVATE_KEY_FILE` to that path.
+   - Register `https://<service-domain>/auth/callback` as the Sign-in redirect URI in your Okta OIDC Web app.
 
-4. On the service, open **Environment > Secret Files** and add a file named `okta_private_key.pem` containing the API Services private key (PEM or JWK).
-5. Copy the service URL (`https://<name>.onrender.com`) and set the Okta OIDC sign-in app's redirect URI to `https://<name>.onrender.com/auth/oauth/okta/callback`.
-6. Redeploy, open the URL and sign in.
+## Troubleshooting Notes
 
-The free plan sleeps after 15 idle minutes, takes about a minute to wake, and forgets open conversations when it does. Change `plan` in `render.yaml` to keep it awake.
-
-To run the web UI on your own machine, set the variables listed at the top of `app.py` and run `chainlit run app.py`.
-
-## Data handling
-
-- Tool results (log events, user logins, IP addresses, app assignments) are sent to the Anthropic API so the model can answer. Check that this is acceptable for your organization before pointing it at a production tenant.
-- Every tool call is appended to `agent_audit.log` in the current directory, including the logins you asked about. That file is gitignored. The web UI also writes each entry to the service logs with the signed-in user, because a hosted disk does not persist.
-- Each query is capped at 1,000 log events and 1,000 app assignees. The agent says when results were truncated.
-
-## License
-
-[MIT](LICENSE)
+- **`403 Forbidden` ("Access denied: your account is not authorized") on `/auth/callback`**: Verify the user is assigned to the OIDC Web app, DPoP is disabled on the API Services app (unless DPoP headers are sent), `okta.users.read` and `okta.apps.read` are granted, an appropriate read-only admin role is assigned to the API Services app, and all `OKTA_*` and `OAUTH_*` environment variables are set in the process running Uvicorn/Gunicorn.
+- **`module 'oasis' has no attribute 'SYSTEM'` (or `'TOOLS'` / `'TOOL_FUNCS'`)**: Define `SYSTEM`, `TOOLS`, and `TOOL_FUNCS` in `oasis.py` *after* all tool functions (`search_logs`, `get_user_status`) are defined.
+- **`NameError: name 'search_logs' is not defined` on import**: Ensure `TOOL_FUNCS` appears after the function definitions, not near the top of `oasis.py`.
+- **`401 authentication_error` (`invalid x-api-key`)**: Confirm `ANTHROPIC_API_KEY` is valid and unexpired, has no extra quotes or spaces, and restart the server after updating it.
+- **PowerShell `python -c` quote/indentation errors**: Use a single-quoted here-string (`@' ... '@ | python -`) when running multi-line or quoted Python snippets in PowerShell.
 
 ## Disclaimer
 
-This is a personal project and is not affiliated with or endorsed by Okta. Use a test tenant or lab data until your organization approves it.
+This is a personal/lab project and is not affiliated with or endorsed by Okta. Follow your organization's security, change-management, and data-handling policies before connecting to non-lab environments.

@@ -232,3 +232,48 @@ def get_user_status(user):
         "activated": u.get("activated"),
         "statusChanged": u.get("statusChanged"),
     }
+
+
+# ---------- agent config ----------
+SYSTEM = (
+    "You are OASIS, a read-only Okta IAM troubleshooting assistant. "
+    "Investigate Okta authentication, sign-in errors, and user account status using your tools. "
+    "Summarize findings clearly, cite specific timestamps, IDs, and reasons returned by tools, "
+    "and never invent Okta events or user states."
+)
+
+TOOLS = [
+    {
+        "name": "search_logs",
+        "description": "Search Okta System Log events with optional filters and return totals, breakdowns, and recent sample events.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "user": {"type": "string", "description": "Actor login/email or identifier (e.g. user@example.com)"},
+                "event_type": {"type": "string", "description": "Exact Okta eventType (e.g. user.session.start)"},
+                "outcome": {
+                    "type": "string",
+                    "enum": ["SUCCESS", "FAILURE", "SKIPPED", "ALLOW", "DENY", "CHALLENGE", "UNKNOWN"],
+                },
+                "hours_back": {"type": "integer", "default": 24, "minimum": 1, "maximum": 168},
+                "keyword": {"type": "string", "description": "Free-text search keyword"},
+            },
+        },
+    },
+    {
+        "name": "get_user_status",
+        "description": "Look up an Okta user's current lifecycle status and timestamps by login, email, or user ID.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "user": {"type": "string", "description": "Okta user login, email, or ID"},
+            },
+            "required": ["user"],
+        },
+    },
+]
+
+TOOL_FUNCS = {
+    "search_logs": search_logs,
+    "get_user_status": get_user_status,
+}

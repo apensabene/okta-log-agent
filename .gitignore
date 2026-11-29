@@ -45,3 +45,8 @@ Thumbs.db
 !.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/launch.json
+
+# Python
+.venv/
+.venv-1/
+venv/
