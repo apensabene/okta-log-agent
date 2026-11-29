@@ -133,10 +133,13 @@ def _exchange_code_for_email(code: str, code_verifier: str, redirect_uri: str) -
     client_secret = os.environ.get("OAUTH_OKTA_CLIENT_SECRET", "").strip()
     if not client_id or not client_secret:
         return None
-    token_url = f"{_auth_server_path()}/token"
-    userinfo_url = f"{_auth_server_path()}/userinfo"
+    base = _auth_server_path()
+    if not base.startswith("https://"):
+        raise ValueError("OAuth token endpoint must use HTTPS")
+    token_url = f"{base}/token"
+    userinfo_url = f"{base}/userinfo"
     try:
-        token_resp = requests.post(
+        token_resp = requests.post(  # nosemgrep: request-with-http
             token_url,
             data={
                 "grant_type": "authorization_code",
