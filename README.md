@@ -68,6 +68,7 @@ Before deploying OASIS to production, apply these baseline controls across every
 
 - **Dedicated Production Okta Apps**: Create separate production OIDC Web and API Services apps with exact `https://<prod-host>/auth/callback` redirect URIs, MFA sign-on policies, least-privilege scopes (`okta.logs.read`, `okta.users.read`, `okta.apps.read`), and read-only admin privileges.
 - **Process Supervision**: Run FastAPI behind **Gunicorn with `uvicorn_worker.UvicornWorker`** (or a container orchestrator running one Uvicorn worker per container) rather than a standalone development Uvicorn command.
+- **One Worker Per Instance**: Conversations, the PII token vault, and per-user rate limits live in process memory, so run exactly one worker (`-w 1`). With more, a follow-up question can land on a worker that has never seen the conversation. Production installs use `requirements-prod.lock` (every direct and transitive package pinned with SHA-256 hashes, generated from `requirements-prod.txt`; regeneration steps are at the top of the lock file); `requirements.txt` is the full local development set and includes Windows-only packages.
 - **TLS & Proxy Headers**: Terminate HTTPS at a reverse proxy, load balancer, or ingress controller, pass `X-Forwarded-For` and `X-Forwarded-Proto`, and configure `--forwarded-allow-ips` / `TrustedHostMiddleware` so FastAPI recognizes HTTPS origins and `Secure` cookies.
 - **Secrets & Governance**: Inject `OKTA_PRIVATE_KEY_FILE`, `OAUTH_OKTA_CLIENT_SECRET`, `APP_SESSION_SECRET`, and `ANTHROPIC_API_KEY` from a secrets manager or restricted read-only file mount—never from Git—and confirm organizational approval for sending Okta telemetry to Anthropic.
 
@@ -79,7 +80,7 @@ Best for single-server enterprise VMs where you want OS-level control without co
    ```bash
    sudo useradd --system --create-home --home-dir /opt/oasis --shell /usr/sbin/nologin oasis
    sudo -u oasis python3 -m venv /opt/oasis/.venv
-   sudo -u oasis /opt/oasis/.venv/bin/pip install -r /opt/oasis/requirements.txt gunicorn uvicorn-worker
+   sudo -u oasis /opt/oasis/.venv/bin/pip install --require-hashes -r /opt/oasis/requirements-prod.lock
    ```
 2. **Store secrets and the private key outside the repo** (`/etc/oasis/oasis.env` and `/etc/oasis/okta_private_key.pem`, owned by `root:oasis` with `0640` permissions).
 3. **Create `/etc/systemd/system/oasis.service`**:
@@ -95,7 +96,7 @@ Best for single-server enterprise VMs where you want OS-level control without co
    EnvironmentFile=/etc/oasis/oasis.env
    ExecStart=/opt/oasis/.venv/bin/gunicorn app:app \
      --worker-class uvicorn_worker.UvicornWorker \
-     --workers 4 \
+     --workers 1 \
      --bind 127.0.0.1:8000 \
      --forwarded-allow-ips="127.0.0.1" \
      --access-logfile - \
@@ -124,15 +125,15 @@ Best for portable deployments across internal Docker hosts, ECS, or CI/CD pipeli
    WORKDIR /app
    RUN useradd --create-home --shell /usr/sbin/nologin appuser
 
-   COPY requirements.txt .
-   RUN pip install --no-cache-dir -r requirements.txt gunicorn uvicorn-worker
+   COPY requirements-prod.lock .
+   RUN pip install --no-cache-dir --require-hashes -r requirements-prod.lock
 
    COPY app.py oasis.py ./
    RUN chown -R appuser:appuser /app
    USER appuser
 
    EXPOSE 8000
-   CMD ["gunicorn", "app:app", "-k", "uvicorn_worker.UvicornWorker", "-w", "2", "-b", "0.0.0.0:8000", "--access-logfile", "-", "--error-logfile", "-"]
+   CMD ["gunicorn", "app:app", "-k", "uvicorn_worker.UvicornWorker", "-w", "1", "-b", "0.0.0.0:8000", "--access-logfile", "-", "--error-logfile", "-"]
    ```
 2. **Mount secrets at runtime** (for example, Docker secrets or a read-only host path `/run/secrets/okta_private_key.pem`) and place a TLS-terminating reverse proxy (Nginx, Traefik, or Caddy) in front of port `8000`.
 
@@ -196,12 +197,13 @@ Best for high-availability, multi-replica deployments with centralized secrets, 
 Best when you want managed TLS, zero-OS maintenance, and fast deploys from GitHub or a container registry.
 
 1. **Build & Start Command**:
-   - **Build**: `pip install -r requirements.txt gunicorn uvicorn-worker`
-   - **Start**: `gunicorn app:app -k uvicorn_worker.UvicornWorker -w 2 -b 0.0.0.0:$PORT --forwarded-allow-ips="*"`
+   - **Build**: `pip install --require-hashes -r requirements-prod.lock`
+   - **Start**: `gunicorn app:app -k uvicorn_worker.UvicornWorker -w 1 -b 0.0.0.0:$PORT --forwarded-allow-ips="*"`
 2. **Environment & Secret File**:
    - Configure `OKTA_ORG_URL`, `OKTA_CLIENT_ID`, `OAUTH_OKTA_DOMAIN`, `OAUTH_OKTA_CLIENT_ID`, `OAUTH_OKTA_CLIENT_SECRET`, `OAUTH_OKTA_AUTHORIZATION_SERVER_ID=false`, `APP_SESSION_SECRET`, `APP_BASE_URL=https://<service-domain>`, and `ANTHROPIC_API_KEY` in the platform's secret environment settings.
    - Upload `okta_private_key.pem` as a platform secret file (for example, `/etc/secrets/okta_private_key.pem`) and point `OKTA_PRIVATE_KEY_FILE` to that path.
    - Register `https://<service-domain>/auth/callback` as the Sign-in redirect URI in your Okta OIDC Web app.
+3. **Keep the Audit Trail**: Every Okta tool call is recorded with the signed-in user's Okta ID and email, both in `agent_audit.log` and as `[audit] {...}` JSON lines on stdout/stderr. Managed platforms usually wipe local disk on every deploy or restart, so either stream the service logs to a log service you control (on Render: Workspace Settings > Log Streams) or mount a persistent disk and set `OASIS_AUDIT_LOG` to a path on it (on Render this needs a paid plan; see the commented `disk` block in `render.yaml`).
 
 ## Troubleshooting Notes
 
