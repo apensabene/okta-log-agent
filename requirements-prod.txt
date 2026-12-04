@@ -1,3 +1,6 @@
+# Direct production dependencies. Do not install from this file in production: install from
+# requirements-prod.lock, which pins and hash-checks every transitive package too.
+# After changing anything here, regenerate the lock (command at the top of requirements-prod.lock).
 anthropic==2.14.0
 cryptography==50.0.2
 fastapi==0.165.0

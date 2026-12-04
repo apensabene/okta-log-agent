@@ -1,4 +1,4 @@
-# Render Blueprint for the OASIS web front end (app.py).
+# Render Blueprint for the OASIS web front end (app.py, FastAPI).
 # "sync: false" values are typed into the Render dashboard when the Blueprint is created; they never live in the repo.
 # The Okta private key is added separately as a Secret File named okta_private_key.pem.
 services:
@@ -6,9 +6,22 @@ services:
     name: oasis
     runtime: python
     plan: free  # sleeps after 15 idle minutes and forgets open conversations; use "starter" to stay awake
-    buildCommand: pip install -r requirements.txt
-    startCommand: chainlit run app.py --host 0.0.0.0 --port $PORT --headless
+    buildCommand: pip install --require-hashes -r requirements-prod.lock  # every package pinned and hash-checked
+    # One worker: conversations, the PII token vault and rate limits are held in process memory,
+    # so a second worker would not see a user's conversation. Scale up the instance, not the worker count.
+    # Render's proxy is the only thing that can reach the app, so trusting its forwarded headers is safe.
+    startCommand: gunicorn app:app -k uvicorn_worker.UvicornWorker -w 1 -b 0.0.0.0:$PORT --forwarded-allow-ips="*" --access-logfile - --error-logfile -
+    # Audit trail: the instance disk is wiped on every deploy and restart, so agent_audit.log does not survive.
+    # Every tool call is also written to stdout/stderr as an "[audit] {...}" JSON line; to keep those, add a
+    # Log Stream (Render dashboard > Workspace Settings > Log Streams) to a log service you control.
+    # For a durable audit file as well, switch to a paid plan and uncomment the disk and OASIS_AUDIT_LOG below.
+    # disk:
+    #   name: oasis-audit
+    #   mountPath: /var/data
+    #   sizeGB: 1
     envVars:
+      # - key: OASIS_AUDIT_LOG
+      #   value: /var/data/agent_audit.log
       - key: PYTHON_VERSION
         value: 3.12.7
       # Okta API access (the API Services app oasis.py already uses)
@@ -29,5 +42,5 @@ services:
         sync: false
       - key: OAUTH_OKTA_AUTHORIZATION_SERVER_ID
         value: "false"  # sign in through the org authorization server, which every Okta org has
-      - key: CHAINLIT_AUTH_SECRET
+      - key: APP_SESSION_SECRET
         generateValue: true

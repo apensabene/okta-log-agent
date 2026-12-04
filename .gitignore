@@ -50,3 +50,5 @@ Thumbs.db
 .venv/
 .venv-1/
 venv/
+# Terraform backend settings (copied from infra/backend.hcl.example)
+infra/backend.hcl
