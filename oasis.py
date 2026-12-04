@@ -109,12 +109,22 @@ def _path(s):
 
 
 # ---------- PII minimization ----------
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# These patterns run on untrusted text (user questions, System Log fields) on the request path, so each is
+# written to run in linear time (no ReDoS): every repetition is bounded, and the lookbehinds only allow a
+# match to start at the beginning of a run of candidate characters, so a long run is scanned once rather
+# than once from every position inside it. Bounds follow RFC 5321 / RFC 1035: local part <= 64,
+# label <= 63, and at most 8 labels plus the TLD.
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+'-])"
+    r"[A-Za-z0-9._%+'-]{1,64}@"
+    r"(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,24}"
+)
 _IPV4_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")  # not inside "v1.2.3.4" etc.
-_IPV6_RE = re.compile(r"(?<![0-9A-Fa-f:])(?=[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:)[0-9A-Fa-f:]{2,39}(?![0-9A-Fa-f:])")
+# Candidate only (up to 4 hex digits, a colon, then hex/colons, max 43 chars); _ip() validates with ipaddress.
+_IPV6_RE = re.compile(r"(?<![0-9A-Fa-f:])[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]{1,38}(?![0-9A-Fa-f:])")
 _OKTA_UID_RE = re.compile(r"(?<![A-Za-z0-9])00u[A-Za-z0-9]{17}(?![A-Za-z0-9])")  # Okta user IDs: 00u + 17 chars
 _TOKEN_DOMAIN = "pii.invalid"  # .invalid is reserved (RFC 2606) and can never be a real address
-_TOKEN_RE = re.compile(r"\b(?:user|ip|uid)-\d+[@.]pii\.invalid\b")
+_TOKEN_RE = re.compile(r"\b(?:user|ip|uid)-\d{1,9}[@.]pii\.invalid\b")
 
 
 class PiiVault:
