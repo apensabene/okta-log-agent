@@ -6,9 +6,10 @@
 #       --min-tls-version TLS1_2 --allow-blob-public-access false --allow-shared-key-access false
 #   az storage account blob-service-properties update -n oasistfstate<unique> -g oasis-tfstate-rg \
 #       --enable-versioning true --enable-delete-retention true --delete-retention-days 30
-#   az storage container create -n tfstate --account-name oasistfstate<unique> --auth-mode login
 #   az role assignment create --role "Storage Blob Data Contributor" --assignee <your-user-or-group-object-id> \
 #       --scope $(az storage account show -n oasistfstate<unique> -g oasis-tfstate-rg --query id -o tsv)
+#   Wait a few minutes for the role assignment to propagate to the signed-in Azure CLI user.
+#   az storage container create -n tfstate --account-name oasistfstate<unique> --auth-mode login
 #
 # Azure Storage encrypts blobs at rest. Only people with the role above can read the state (and so the
 # client secret). Blob versioning keeps earlier state versions recoverable.

@@ -4,8 +4,8 @@ variable "app_base_url" {
 
   validation {
     # The sign-in code and session cookie cross this URL, so only loopback addresses may use plain HTTP.
-    condition     = can(regex("^(https://[^/\\s]+|http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?)$", var.app_base_url))
-    error_message = "app_base_url must be an https:// origin (http:// is allowed only for localhost or 127.0.0.1), with no path or trailing slash."
+    condition     = can(regex("^(https://[^/?#\\s]+|http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?)$", var.app_base_url))
+    error_message = "app_base_url must be an https:// origin (http:// is allowed only for localhost or 127.0.0.1), with no path, query, or fragment."
   }
 }
 

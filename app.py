@@ -429,7 +429,14 @@ async def chat(req: ChatRequest, request: Request):
         try:
             answer, tool_events = await ask(messages, req.message, user_id, user_label, conv["vault"])
             if len(messages) > _MAX_HISTORY_MESSAGES:
-                del messages[: len(messages) - _MAX_HISTORY_MESSAGES]
+                # Questions have string content; tool results have lists of content blocks.
+                cutoff = len(messages) - _MAX_HISTORY_MESSAGES
+                while cutoff < len(messages):
+                    msg = messages[cutoff]
+                    if msg["role"] == "user" and isinstance(msg["content"], str):
+                        break
+                    cutoff += 1
+                del messages[:cutoff]
             return {"user": user_label, "reply": answer, "tools": tool_events}
         except asyncio.CancelledError:
             del messages[checkpoint:]
